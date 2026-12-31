@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>سيف الهوا</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#123c45;font-family:system-ui,sans-serif;color:#fff4dc}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;background:#123c45dd;text-align:center;padding:20px}
+h1{font-size:3.2rem;margin:0;color:#ffd166}
+button{font:700 1.2rem system-ui;padding:12px 28px;border:0;border-radius:30px;cursor:pointer;background:#ef476f;color:#fff}
+button.alt{background:#2a6f77}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="menu">
+  <h1>سيف الهوا</h1>
+  <div id="msg">ارفع إيدك وحرّك سبابتك بسرعة لتقطع الفواكه. ابعد عن القنابل.</div>
+  <button id="hand">العب بإيدك</button>
+  <button id="mouse" class="alt">العب بالماوس</button>
+</div>
+<video id="v" playsinline muted hidden></video>
+<script type="module">
+const $=id=>document.getElementById(id);
+const c=$('c'),x=c.getContext('2d'),video=$('v');
+let W,H;
+function size(){W=c.width=innerWidth;H=c.height=innerHeight}
+addEventListener('resize',size);size();
+
+let mode,landmarker,items=[],bits=[],trail=[],score=0,lives=3,playing=false,spawnIn=0,last=0,lastVideo=-1;
+const fruits=[['#ef476f','#ffd9e0'],['#ff9f1c','#ffe0a3'],['#8ac926','#efffc4'],['#9b5de5','#ead9ff'],['#ffd166','#fff3c4']];
+
+async function initHand(){
+  const V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+  const {HandLandmarker,FilesetResolver}=await import(V+'/vision_bundle.mjs');
+  const files=await FilesetResolver.forVisionTasks(V+'/wasm');
+  landmarker=await HandLandmarker.createFromOptions(files,{
+    baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},
+    runningMode:'VIDEO',numHands:1});
+}
+async function start(m){
+  const msg=$('msg');
+  if(m==='hand'){
+    try{
+      msg.textContent='عم نشغّل الكاميرا…';
+      if(!video.srcObject){
+        video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:640,height:480}});
+        await video.play();
+      }
+      if(!landmarker)await initHand();
+    }catch(e){
+      msg.textContent='ما قدرنا نشغّل تتبّع الإيد. اسمح للكاميرا وتأكد من الإنترنت، أو العب بالماوس. ('+e.name+')';
+      return;
+    }
+  }
+  mode=m;items=[];bits=[];trail=[];score=0;lives=3;spawnIn=.5;playing=true;
+  $('menu').style.display='none';
+}
+$('hand').onclick=()=>start('hand');
+$('mouse').onclick=()=>start('mouse');
+c.addEventListener('pointermove',e=>{if(playing&&mode==='mouse')point(e.clientX,e.clientY)});
+
+function point(px,py){
+  const now=performance.now(),p=trail[trail.length-1];
+  trail.push({x:px,y:py,t:now});
+  if(!p||now-p.t>150||Math.hypot(px-p.x,py-p.y)<8)return;
+  for(const f of items){
+    if(f.dead)continue;
+    const dx=px-p.x,dy=py-p.y;
+    const k=Math.max(0,Math.min(1,((f.x-p.x)*dx+(f.y-p.y)*dy)/(dx*dx+dy*dy)));
+    if(Math.hypot(f.x-p.x-k*dx,f.y-p.y-k*dy)>f.r)continue;
+    f.dead=true;
+    if(f.bomb){end('فقعت القنبلة!');return}
+    score++;
+    const a=Math.atan2(dy,dx);
+    for(const s of[-1,1])bits.push({...f,half:s,a,vx:f.vx-Math.sin(a)*s*130,vy:f.vy+Math.cos(a)*s*130});
+  }
+}
+function end(why){
+  playing=false;
+  $('menu').style.display='flex';
+  $('msg').textContent=why+' نتيجتك: '+score;
+}
+function spawn(){
+  const n=1+Math.floor(Math.random()*Math.min(3,1+score/10));
+  const r=Math.max(32,Math.min(W,H)*.07),g=H*.9;
+  for(let i=0;i<n;i++){
+    const px=W*(.2+Math.random()*.6);
+    items.push({x:px,y:H+r,r,g,vx:(W/2-px)*(.2+Math.random()*.4),
+      vy:-Math.sqrt(2*g*H*(.65+Math.random()*.25)),
+      col:fruits[Math.random()*fruits.length|0],bomb:score>3&&Math.random()<.15});
+  }
+}
+function draw(f){
+  x.save();x.translate(f.x,f.y);
+  if(f.half){x.rotate(f.a);x.beginPath();x.rect(-f.r,f.half<0?-f.r:0,f.r*2,f.r);x.clip()}
+  const circle=(r,col)=>{x.fillStyle=col;x.beginPath();x.arc(0,0,r,0,7);x.fill()};
+  if(f.bomb){
+    circle(f.r,'#111');
+    x.fillStyle='#ff4d4d';x.font=`bold ${f.r}px system-ui`;x.textAlign='center';x.textBaseline='middle';x.fillText('✕',0,0);
+  }else{
+    circle(f.r,f.col[0]);
+    if(f.half){circle(f.r*.8,f.col[1]);circle(f.r*.15,f.col[0])}
+    else{x.fillStyle='#ffffff66';x.beginPath();x.arc(-f.r*.35,-f.r*.35,f.r*.22,0,7);x.fill();
+      x.fillStyle='#2d6a4f';x.beginPath();x.ellipse(f.r*.25,-f.r,f.r*.35,f.r*.15,-.5,0,7);x.fill()}
+  }
+  x.restore();
+}
+function loop(t){
+  const dt=Math.min(.033,(t-last)/1000||0);last=t;
+  x.fillStyle='#123c45';x.fillRect(0,0,W,H);
+  if(mode==='hand'&&video.videoWidth){
+    const s=Math.max(W/video.videoWidth,H/video.videoHeight),vw=video.videoWidth*s,vh=video.videoHeight*s,ox=(W-vw)/2,oy=(H-vh)/2;
+    x.save();x.translate(W,0);x.scale(-1,1);x.globalAlpha=.35;x.drawImage(video,ox,oy,vw,vh);x.restore();
+    if(playing&&video.currentTime!==lastVideo){
+      lastVideo=video.currentTime;
+      const hand=landmarker.detectForVideo(video,performance.now()).landmarks[0];
+      if(hand)point(W-(ox+hand[8].x*vw),oy+hand[8].y*vh);
+    }
+  }
+  if(playing){
+    spawnIn-=dt;
+    if(spawnIn<=0){spawn();spawnIn=Math.max(.8,1.8-score*.02)}
+    for(const f of[...items,...bits]){f.vy+=f.g*dt;f.x+=f.vx*dt;f.y+=f.vy*dt}
+    for(const f of items)if(!f.dead&&f.y>H+f.r*2&&f.vy>0){
+      f.dead=true;
+      if(!f.bomb&&--lives<=0){end('خلصت المحاولات.');break}
+    }
+    items=items.filter(f=>!f.dead);
+    bits=bits.filter(f=>f.y<H+f.r*3);
+  }
+  items.forEach(draw);bits.forEach(draw);
+  trail=trail.filter(p=>performance.now()-p.t<180);
+  x.strokeStyle='#fff';x.lineCap='round';
+  for(let i=1;i<trail.length;i++){x.lineWidth=2+10*i/trail.length;x.beginPath();x.moveTo(trail[i-1].x,trail[i-1].y);x.lineTo(trail[i].x,trail[i].y);x.stroke()}
+  if(trail.length){const p=trail[trail.length-1];x.fillStyle='#ffd166';x.beginPath();x.arc(p.x,p.y,9,0,7);x.fill()}
+  x.fillStyle='#fff4dc';x.font='bold 28px system-ui';x.textBaseline='top';
+  x.textAlign='right';x.fillText('النقاط: '+score,W-20,20);
+  x.textAlign='left';x.fillText('❤'.repeat(Math.max(0,lives)),20,20);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
